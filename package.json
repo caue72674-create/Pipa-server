@@ -1,0 +1,9 @@
+{
+  "name": "pipa-combate-server",
+  "version": "1.0.0",
+  "description": "Servidor online do Pipa Combate 3D (mod)",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "ws": "^8.18.0" },
+  "engines": { "node": ">=16" }
+}
