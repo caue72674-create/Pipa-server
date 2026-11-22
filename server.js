@@ -77,6 +77,7 @@ function sairDaSala(sock, desconectou) {
   var sala = sock.sala, u = sock.user;
   if (!sala || !salas[sala] || !u) { sock.user = undefined; return; }
   delete salas[sala].users[sock.name];
+  limparGrudesDe(sala, sock.name);
   sock.user = undefined;
   var p = placarDe(sala);
   paraSala(sala, 'saiu', [sock.name, p]);
@@ -89,6 +90,17 @@ function mapaSalas() {
   NOMES_SALAS.forEach(function (n) { o[n] = { t: Object.keys(salas[n].users).length }; });
   return o;
 }
+
+// ---- grude de linhas / rabiola (online) ----
+var GRUDE_TTL_MS = 9000;              // um par de pipas nao pode ter 2 grudes ao mesmo tempo (passou isso, libera)
+function chaveGrude(a, b) { return [String(a), String(b)].sort().join('|'); }
+function limparGrudePar(sala, a, b) { if (salas[sala] && salas[sala].grudes) delete salas[sala].grudes[chaveGrude(a, b)]; }
+function limparGrudesDe(sala, nome) {
+  var g = salas[sala] && salas[sala].grudes;
+  if (!g) return;
+  for (var k in g) if (g[k].a === nome || g[k].b === nome) delete g[k];
+}
+function num(v) { v = Math.round(Number(v)); return isFinite(v) ? v : 0; }
 
 function limpar(s) { return String(s == null ? '' : s).replace(/</g, '&lt;').replace(/>/g, '&gt;').slice(0, 40); }
 
@@ -173,6 +185,7 @@ function tratar(sock, ev, a) {
       var agora = Date.now();
       if (perdedor.voouEm && agora - perdedor.voouEm < 1500) return;   // ja contou esse corte
       perdedor.voouEm = agora;
+      limparGrudePar(sala, obj.voou, obj.cortou);
       vencedor.cortou++; perdedor.voou++;
       paraSala(sala, 'voou', [obj, placarDe(sala)]);
       break;
@@ -184,6 +197,36 @@ function tratar(sock, ev, a) {
       if (bv) bv.voou++;
       paraSala(sala, 'bateuparede', [obj], sock.name);
       break;
+
+    // quem pedir primeiro vira o "juiz" da disputa (auth). Todos da sala (inclusive quem pediu) recebem 'grude'.
+    case 'grudar': {
+      if (!u || !obj) return;
+      var ga = String(obj.a), gb = String(obj.b);
+      if (ga === gb || (sock.name !== ga && sock.name !== gb)) return;
+      var us = salas[sala].users;
+      if (!us[ga] || !us[gb]) return;
+      var sg = salas[sala].grudes || (salas[sala].grudes = {}), ck = chaveGrude(ga, gb), ag = Date.now();
+      if (sg[ck] && ag - sg[ck].t < GRUDE_TTL_MS) return;            // esse par ja esta grudado
+      sg[ck] = { a: ga, b: gb, t: ag, auth: sock.name };
+      paraSala(sala, 'grude', [{ a: ga, b: gb, x: num(obj.x), y: num(obj.y), z: num(obj.z), auth: sock.name }]);
+      break;
+    }
+
+    // o juiz avisa que o grude acabou sem corte (soltou / voou longe)
+    case 'grudefim':
+      if (!u || !obj) return;
+      limparGrudePar(sala, obj.a, obj.b);
+      paraSala(sala, 'grudefim', [{ a: String(obj.a), b: String(obj.b) }], sock.name);
+      break;
+
+    // rabiola fatiada: todos cortam o mesmo pedaco
+    case 'rabiola': {
+      if (!u || !obj) return;
+      var rk = num(obj.k);
+      if (obj.s === 'fatiar' && salas[sala].users[obj.n] && rk >= 0 && rk < 1000)
+        paraSala(sala, 'rabiola', [{ s: 'fatiar', n: String(obj.n), k: rk }], sock.name);
+      break;
+    }
 
     case 'setMsg':
       if (!u) return;
