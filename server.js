@@ -31,6 +31,13 @@ function placarDe(sala) {
 
 function totalConectados() { return Object.keys(sockets).length; }
 
+// jogadores de verdade na sala (os chipeiros/bots nao contam)
+function qtdReais(sala) {
+    var c = 0, us = salas[sala].users;
+    for (var n in us) if (!us[n].bot) c++;
+    return c;
+}
+
 // ---------------------------------------------------------------- socket.io 1.x minimo
 
 function enviarEvento(sock, nome, args) {
@@ -90,12 +97,13 @@ function sairDaSala(sock, desconectou) {
     var p = placarDe(sala);
     paraSala(sala, 'saiu', [sock.name, p]);
     if (!desconectou) enviarEvento(sock, 'saiu', [sock.name, p]); // quem saiu volta pro menu
+    if (qtdReais(sala) === 0) limparBots(sala); // sala vazia: chipeiros vao embora
     console.log('[sala ' + sala + '] saiu ' + (u.nick || sock.name) + ' (' + Object.keys(salas[sala].users).length + ' na sala)');
 }
 
 function mapaSalas() {
     var o = {};
-    NOMES_SALAS.forEach(function (n) { o[n] = { t: Object.keys(salas[n].users).length }; });
+    NOMES_SALAS.forEach(function (n) { o[n] = { t: qtdReais(n) }; });
     return o;
 }
 
@@ -123,6 +131,98 @@ function ehJuizDeGrude(sala, nome) {
     return false;
 }
 
+
+// ---------------------------------------------------------------- CHIPEIROS (bots)
+// Os chipeiros entram na sala como se fossem jogadores. Quem manda criar/tirar e o jogo
+// (comando escondido /bot). Rodada 1: eles ficam na frente do campo com a pipa no alto,
+// voando sozinhos (movimentos gravados do proprio jogo).
+
+var BOT_MAX = 5;                                  // maximo de chipeiros por sala
+var BOT_Z = { min: -450, max: -150 };             // "frente" do campo (os jogadores nascem la atras: z 200 a 430)
+var BOT_X = [-440, -220, 0, 220, 440];            // espaco lateral entre eles
+var BOT_PIPAS = [9, 10, 11, 13, 15, 16, 17, 22, 26, 27, 31, 32, 33, 34, 36, 39]; // ids da lista arrPipas do jogo
+var BOT_LINHAS = 27;                              // quantidade de linhas (arrLinhas) do jogo
+var BOT_RELANCAR_MS = Number(process.env.BOT_RELANCAR_MS) || 6000; // tempo p/ chipeiro soltar outra pipa depois de cortado
+
+function numeroBot(nome) { return parseInt(String(nome).replace('bot', ''), 10) || 0; }
+
+function botsDaSala(sala) {
+    var lista = [], us = salas[sala].users;
+    for (var n in us) if (us[n].bot) lista.push(us[n]);
+    return lista;
+}
+
+function anunciar(sala, html) { paraSala(sala, 'setMsg', [html]); }
+
+function avisarContagem(sala) { paraSala(sala, 'botinfo', [botsDaSala(sala).length, BOT_MAX]); }
+
+function criarBot(sala) {
+    var usados = {};
+    botsDaSala(sala).forEach(function (b) { usados[numeroBot(b.name)] = true; });
+    var k = 0;
+    for (var j = 1; j <= BOT_MAX; j++) { if (!usados[j]) { k = j; break; } }
+    if (!k) return null;
+    var nome = 'bot' + k;
+    var bot = {
+        name: nome, i: 0, nick: 'Chipeiro ' + k, line: 1, img: 1,
+        x: BOT_X[k - 1] + rand(-40, 40), y: 0, z: rand(BOT_Z.min, BOT_Z.max),
+        pipa: [], cortou: 0, voou: 0, xepou: 0, bot: true
+    };
+    salas[sala].users[nome] = bot;
+    paraSala(sala, 'addPerso', [pub(bot), placarDe(sala)]);
+    anunciar(sala, '<b>' + bot.nick + '</b> apareceu na sala');
+    setTimeout(function () { lancarPipaBot(sala, nome); }, 1500); // da tempo do boneco carregar em todo mundo
+    console.log('[sala ' + sala + '] ' + bot.nick + ' criado');
+    return bot;
+}
+
+function removerBot(sala, nome, silencioso) {
+    var us = salas[sala] && salas[sala].users;
+    if (!us || !us[nome] || !us[nome].bot) return;
+    var nick = us[nome].nick;
+    delete us[nome];
+    limparGrudesDe(sala, nome);
+    paraSala(sala, 'saiu', [nome, placarDe(sala)]); // o jogo ja sabe tirar quem saiu
+    if (!silencioso) anunciar(sala, '<b>' + nick + '</b> saiu da sala');
+    console.log('[sala ' + sala + '] ' + nick + ' removido');
+}
+
+function limparBots(sala) {
+    botsDaSala(sala).forEach(function (b) { removerBot(sala, b.name, true); });
+}
+
+// manda todo mundo soltar a pipa do chipeiro (id e linha sorteados; ba/bc = qual movimento gravado e onde comecar, igual p/ todos)
+function lancarPipaBot(sala, nome) {
+    var us = salas[sala] && salas[sala].users;
+    var b = us && us[nome];
+    if (!b || !b.bot) return;
+    var id = BOT_PIPAS[rand(0, BOT_PIPAS.length - 1)];
+    var linha = rand(0, BOT_LINHAS - 1);
+    b.ba = rand(0, 2);
+    b.bc = rand(0, 3000);
+    b.pipa = [id, linha, b.x, b.y, b.z];
+    paraSala(sala, 'pipa', [{ s: 'add', n: nome, pipa: id, linha: linha, x: b.x, y: b.y, z: b.z, ba: b.ba, bc: b.bc }, placarDe(sala)]);
+}
+
+// chipeiro foi cortado: espera a pipa cair, tira ela e solta outra
+function agendarRelancamentoBot(sala, nome) {
+    var us = salas[sala] && salas[sala].users;
+    var b = us && us[nome];
+    if (!b || !b.bot || b.relancando) return;
+    b.relancando = true;
+    b.pipa = [];
+    setTimeout(function () {
+        if (!salas[sala] || !salas[sala].users[nome]) return;
+        paraSala(sala, 'pipa', [{ s: 'rem', n: nome }]);
+        setTimeout(function () {
+            var bb = salas[sala] && salas[sala].users[nome];
+            if (!bb) return;
+            bb.relancando = false;
+            lancarPipaBot(sala, nome);
+        }, 600);
+    }, BOT_RELANCAR_MS);
+}
+
 function num(v) { v = Math.round(Number(v)); return isFinite(v) ? v : 0; }
 
 function limpar(s) { return String(s == null ? '' : s).replace(/</g, '&lt;').replace(/>/g, '&gt;').slice(0, 40); }
@@ -144,7 +244,7 @@ function tratar(sock, ev, a) {
             if (!obj || !salas[obj.sala]) return;
             var s = String(obj.sala);
             sock.sala = s;
-            if (Object.keys(salas[s].users).length >= MAX_POR_SALA) { enviarEvento(sock, 'salalotada', [mapaSalas(), s]); return; }
+            if (qtdReais(s) >= MAX_POR_SALA) { enviarEvento(sock, 'salalotada', [mapaSalas(), s]); return; }
             sairDaSala(sock, true); // evita duplicar se mandar 2x
             var novo = {
                 name: sock.name, i: obj.i, nick: limpar(obj.nick) || sock.name, line: obj.line, img: obj.img,
@@ -220,6 +320,7 @@ function tratar(sock, ev, a) {
             limparGrudePar(sala, obj.voou, obj.cortou);
             vencedor.cortou++; perdedor.voou++;
             paraSala(sala, 'voou', [obj, placarDe(sala)]);
+            if (perdedor.bot) agendarRelancamentoBot(sala, perdedor.name);
             break;
         }
 
@@ -260,6 +361,36 @@ function tratar(sock, ev, a) {
             break;
         }
 
+        // ---- chipeiros: o painel + e - do jogo ----
+        case 'botget':
+            if (!u) return;
+            enviarEvento(sock, 'botinfo', [botsDaSala(sala).length, BOT_MAX]);
+            break;
+
+        case 'botmais': {
+            if (!u) return;
+            var tb = Date.now();
+            if (sock.botTs && tb - sock.botTs < 600) return; // evita metralhar o botao
+            sock.botTs = tb;
+            if (botsDaSala(sala).length >= BOT_MAX) { enviarEvento(sock, 'botmax', [BOT_MAX]); return; }
+            criarBot(sala);
+            avisarContagem(sala);
+            break;
+        }
+
+        case 'botmenos': {
+            if (!u) return;
+            var tm = Date.now();
+            if (sock.botTs && tm - sock.botTs < 600) return;
+            sock.botTs = tm;
+            var lb = botsDaSala(sala);
+            if (!lb.length) { avisarContagem(sala); return; }
+            lb.sort(function (a, b) { return numeroBot(b.name) - numeroBot(a.name); }); // tira o ultimo que entrou
+            removerBot(sala, lb[0].name);
+            avisarContagem(sala);
+            break;
+        }
+
         case 'setMsg':
             if (!u) return;
             paraSala(sala, 'setMsg', [limpar(u.nick) + ': ' + limpar(obj)]);
@@ -268,7 +399,7 @@ function tratar(sock, ev, a) {
 }
 
 function pub(u) {
-    return { name: u.name, i: u.i, nick: u.nick, line: u.line, img: u.img, x: u.x, y: u.y, z: u.z, pipa: u.pipa };
+    return { name: u.name, i: u.i, nick: u.nick, line: u.line, img: u.img, x: u.x, y: u.y, z: u.z, pipa: u.pipa, ba: u.ba, bc: u.bc };
 }
 
 // ---------------------------------------------------------------- http + websocket
