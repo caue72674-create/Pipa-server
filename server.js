@@ -38,6 +38,8 @@ function escolherTime(sala) {
     for (var n in us) { if (us[n].bot) continue; if (us[n].team === 1) c1++; else if (us[n].team === 2) c2++; }
     return c1 <= c2 ? 1 : 2;
 }
+var TROCA_TIME_MS = Number(process.env.TROCA_TIME_MS) || 15000; // tempo minimo entre uma troca de time e outra (evita fugir de um corte trocando de lado)
+
 function slotLivre(sala, team) {
     var us = salas[sala].users, usados = {};
     for (var n in us) if (us[n].team === team) usados[us[n].slot] = true;
@@ -151,6 +153,15 @@ function limparGrudesDe(sala, nome) {
     var g = salas[sala] && salas[sala].grudes;
     if (!g) return;
     for (var k in g) if (g[k].a === nome || g[k].b === nome) delete g[k];
+}
+
+// true se "nome" esta numa disputa de linha (grude) que ainda vale
+function emGrude(sala, nome) {
+    var g = salas[sala] && salas[sala].grudes;
+    if (!g) return false;
+    var agora = Date.now();
+    for (var k in g) if ((g[k].a === nome || g[k].b === nome) && agora - g[k].t < GRUDE_TTL_MS) return true;
+    return false;
 }
 
 // NOVO: true se "nome" e o juiz (auth) de algum grude que ainda esta valido nessa sala.
@@ -298,7 +309,7 @@ function tratar(sock, ev, a) {
             var p = placarDe(s);
             enviarEvento(sock, 'game', [lista, p]);
             paraSala(s, 'addPerso', [pub(novo), p], sock.name);
-            if (team) enviarEvento(sock, 'setMsg', ['Voce esta no time <b style="color:' + (team === 1 ? '#4d8bff' : '#ff4a4a') + '">' + (team === 1 ? 'AZUL' : 'VERMELHO') + '</b> (' + nTime + 'v' + nTime + ')']);
+            if (team) enviarEvento(sock, 'setMsg', ['Voce esta no time <b style="color:' + (team === 1 ? '#4d8bff' : '#ff4a4a') + '">' + (team === 1 ? 'AZUL' : 'VERMELHO') + '</b> (' + nTime + 'v' + nTime + '). Para mudar: /trocar ' + (team === 1 ? 'vermelho' : 'azul')]);
             console.log('[sala ' + s + '] entrou ' + novo.nick + ' (' + Object.keys(salas[s].users).length + ' na sala)');
             break;
         }
@@ -403,6 +414,34 @@ function tratar(sock, ev, a) {
             if (alvoR && u.team && alvoR.team === u.team && sock.name !== String(obj.n)) return; // aliado nao fatia rabiola de aliado
             if (obj.s === 'fatiar' && alvoR && rk >= 0 && rk < 1000)
                 paraSala(sala, 'rabiola', [{ s: 'fatiar', n: String(obj.n), k: rk }], sock.name);
+            break;
+        }
+
+        // ---- salas de time: /trocar azul | /trocar vermelho ----
+        case 'trocar': {
+            if (!u) return;
+            var nT = SALAS_DEF[sala].time;
+            if (!nT) { enviarEvento(sock, 'timemsg', ['A troca de time só funciona nas salas de time (2v2, 3v3 e 4v4)']); return; }
+            var novoT = (Number(obj) === 1) ? 1 : ((Number(obj) === 2) ? 2 : 0);
+            if (!novoT) return;
+            var nomeT = (novoT === 1) ? 'AZUL' : 'VERMELHO';
+            if (u.team === novoT) { enviarEvento(sock, 'timemsg', ['Você já está no time ' + nomeT]); return; }
+            var agT = Date.now();
+            if (u.trocouEm && agT - u.trocouEm < TROCA_TIME_MS) {
+                enviarEvento(sock, 'timemsg', ['Espere ' + Math.ceil((TROCA_TIME_MS - (agT - u.trocouEm)) / 1000) + 's para trocar de time de novo']);
+                return;
+            }
+            if (emGrude(sala, sock.name)) { enviarEvento(sock, 'timemsg', ['Termine a disputa de linha antes de trocar de time']); return; }
+            var qtdT = 0, usT = salas[sala].users;
+            for (var kT in usT) if (!usT[kT].bot && usT[kT].team === novoT) qtdT++;
+            if (qtdT >= nT) { enviarEvento(sock, 'timemsg', ['O time ' + nomeT + ' está cheio (' + qtdT + '/' + nT + ')']); return; }
+            u.team = novoT;
+            u.slot = undefined;
+            u.slot = slotLivre(sala, novoT);
+            u.trocouEm = agT;
+            paraSala(sala, 'trocouTime', [sock.name, novoT]); // todos (inclusive quem trocou) atualizam cor e placar
+            anunciar(sala, '<b>' + (u.nick || sock.name) + '</b> trocou para o time <b style="color:' + (novoT === 1 ? '#4d8bff' : '#ff4a4a') + '">' + nomeT + '</b>');
+            console.log('[sala ' + sala + '] ' + (u.nick || sock.name) + ' trocou para o time ' + nomeT);
             break;
         }
 
