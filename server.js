@@ -10,8 +10,40 @@ var WebSocketServer = require('ws').Server;
 
 var PORT = process.env.PORT || 3000;
 var MAX_POR_SALA = 10; // o mesmo valor "u" que o jogo usa p/ mostrar "Lotado"
-// salas 1 a 5 = mapa FAVELA | salas 6 a 10 = mapa PRAIA (o jogo mostra so as salas do mapa escolhido)
-var NOMES_SALAS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'];
+// SALAS (o jogo tem a mesma tabela em infoSala(), no Main.js - se mudar aqui, mude la tambem):
+//   1 a 5   = FAVELA livre          |  6 a 10  = PRAIA livre
+//   11 e 12 = FAVELA 2v2            |  17 e 18 = PRAIA 2v2
+//   13 e 14 = FAVELA 3v3            |  19 e 20 = PRAIA 3v3
+//   15 e 16 = FAVELA 4v4            |  21 e 22 = PRAIA 4v4
+var SALAS_DEF = {};
+(function () {
+    var n = 1, i;
+    for (i = 0; i < 5; i++) SALAS_DEF[n++] = { mapa: 'favela', time: 0 };
+    for (i = 0; i < 5; i++) SALAS_DEF[n++] = { mapa: 'praia', time: 0 };
+    ['favela', 'praia'].forEach(function (mapa) {
+        [2, 3, 4].forEach(function (t) {
+            SALAS_DEF[n++] = { mapa: mapa, time: t };
+            SALAS_DEF[n++] = { mapa: mapa, time: t };
+        });
+    });
+})();
+var NOMES_SALAS = Object.keys(SALAS_DEF);
+
+// vagas da sala: livre = MAX_POR_SALA | time = N contra N
+function salaMax(nome) { return SALAS_DEF[nome].time ? SALAS_DEF[nome].time * 2 : MAX_POR_SALA; }
+
+// time (1 = azul, 2 = vermelho): vai pro time com menos gente (empate: azul). Chipeiros nao entram em time.
+function escolherTime(sala) {
+    var us = salas[sala].users, c1 = 0, c2 = 0;
+    for (var n in us) { if (us[n].bot) continue; if (us[n].team === 1) c1++; else if (us[n].team === 2) c2++; }
+    return c1 <= c2 ? 1 : 2;
+}
+function slotLivre(sala, team) {
+    var us = salas[sala].users, usados = {};
+    for (var n in us) if (us[n].team === team) usados[us[n].slot] = true;
+    var i = 0; while (usados[i]) i++;
+    return i;
+}
 
 // ---------------------------------------------------------------- estado
 
@@ -103,7 +135,7 @@ function sairDaSala(sock, desconectou) {
 
 function mapaSalas() {
     var o = {};
-    NOMES_SALAS.forEach(function (n) { o[n] = { t: qtdReais(n) }; });
+    NOMES_SALAS.forEach(function (n) { o[n] = { t: qtdReais(n), u: salaMax(n), m: SALAS_DEF[n].time }; });
     return o;
 }
 
@@ -244,12 +276,20 @@ function tratar(sock, ev, a) {
             if (!obj || !salas[obj.sala]) return;
             var s = String(obj.sala);
             sock.sala = s;
-            if (qtdReais(s) >= MAX_POR_SALA) { enviarEvento(sock, 'salalotada', [mapaSalas(), s]); return; }
+            if (qtdReais(s) >= salaMax(s)) { enviarEvento(sock, 'salalotada', [mapaSalas(), s]); return; }
             sairDaSala(sock, true); // evita duplicar se mandar 2x
+            var nTime = SALAS_DEF[s].time, team = 0, slot = 0, px = rand(-550, 550);
+            if (nTime) { // sala de time: cada time nasce de um lado, espalhado
+                team = escolherTime(s);
+                slot = slotLivre(s, team);
+                var larg = 400 / nTime;
+                px = Math.round(150 + slot * larg + larg / 2 + rand(-15, 15));
+                if (team === 2) px = -px;
+            }
             var novo = {
                 name: sock.name, i: obj.i, nick: limpar(obj.nick) || sock.name, line: obj.line, img: obj.img,
-                x: rand(-550, 550), y: 0, z: rand(200, 430),
-                pipa: [], cortou: 0, voou: 0, xepou: 0
+                x: px, y: 0, z: rand(200, 430),
+                pipa: [], cortou: 0, voou: 0, xepou: 0, team: team, slot: slot
             };
             salas[s].users[sock.name] = novo;
             sock.user = novo;
@@ -258,6 +298,7 @@ function tratar(sock, ev, a) {
             var p = placarDe(s);
             enviarEvento(sock, 'game', [lista, p]);
             paraSala(s, 'addPerso', [pub(novo), p], sock.name);
+            if (team) enviarEvento(sock, 'setMsg', ['Voce esta no time <b style="color:' + (team === 1 ? '#4d8bff' : '#ff4a4a') + '">' + (team === 1 ? 'AZUL' : 'VERMELHO') + '</b> (' + nTime + 'v' + nTime + ')']);
             console.log('[sala ' + s + '] entrou ' + novo.nick + ' (' + Object.keys(salas[s].users).length + ' na sala)');
             break;
         }
@@ -305,6 +346,7 @@ function tratar(sock, ev, a) {
             if (!u || !obj) return;
             var vencedor = salas[sala].users[obj.cortou], perdedor = salas[sala].users[obj.voou];
             if (!vencedor || !perdedor) return;
+            if (vencedor.team && vencedor.team === perdedor.team) return; // mesmo time: aliado nao corta aliado
 
             // NOVO: so aceita o aviso de corte de quem esta envolvido (cortou ou voou)
             // ou do juiz de um grude em andamento (3a linha). Qualquer outro e recusado,
@@ -338,6 +380,7 @@ function tratar(sock, ev, a) {
             if (ga === gb || (sock.name !== ga && sock.name !== gb)) return;
             var us = salas[sala].users;
             if (!us[ga] || !us[gb]) return;
+            if (us[ga].team && us[ga].team === us[gb].team) return; // aliado nao gruda em aliado
             var sg = salas[sala].grudes || (salas[sala].grudes = {}), ck = chaveGrude(ga, gb), ag = Date.now();
             if (sg[ck] && ag - sg[ck].t < GRUDE_TTL_MS) return; // esse par ja esta grudado
             sg[ck] = { a: ga, b: gb, t: ag, auth: sock.name };
@@ -356,7 +399,9 @@ function tratar(sock, ev, a) {
         case 'rabiola': {
             if (!u || !obj) return;
             var rk = num(obj.k);
-            if (obj.s === 'fatiar' && salas[sala].users[obj.n] && rk >= 0 && rk < 1000)
+            var alvoR = salas[sala].users[obj.n];
+            if (alvoR && u.team && alvoR.team === u.team && sock.name !== String(obj.n)) return; // aliado nao fatia rabiola de aliado
+            if (obj.s === 'fatiar' && alvoR && rk >= 0 && rk < 1000)
                 paraSala(sala, 'rabiola', [{ s: 'fatiar', n: String(obj.n), k: rk }], sock.name);
             break;
         }
@@ -399,7 +444,7 @@ function tratar(sock, ev, a) {
 }
 
 function pub(u) {
-    return { name: u.name, i: u.i, nick: u.nick, line: u.line, img: u.img, x: u.x, y: u.y, z: u.z, pipa: u.pipa, ba: u.ba, bc: u.bc };
+    return { name: u.name, i: u.i, nick: u.nick, line: u.line, img: u.img, x: u.x, y: u.y, z: u.z, pipa: u.pipa, ba: u.ba, bc: u.bc, t: u.team };
 }
 
 // ---------------------------------------------------------------- http + websocket
