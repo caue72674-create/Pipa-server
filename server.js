@@ -32,6 +32,32 @@ var NOMES_SALAS = Object.keys(SALAS_DEF);
 // vagas da sala: livre = MAX_POR_SALA | time = N contra N
 function salaMax(nome) { return SALAS_DEF[nome].time ? SALAS_DEF[nome].time * 2 : MAX_POR_SALA; }
 
+// ---- SALAS PRIVADAS (com codigo) ----
+// Nao aparecem em lista nenhuma: quem sabe o codigo entra, quem nao sabe nem ve que existe.
+// Nome da sala = "priv-<mapa>-<codigo>" (codigo: 4 a 12 letras minusculas/numeros). Criada quando o 1o entra e apagada quando o ultimo sai.
+var PRIV_RE = /^priv-(favela|praia)-([a-z0-9]{4,12})$/;
+var PRIV_MAX_SALAS = 40; // limite de salas privadas ao mesmo tempo (protege a memoria do servidor)
+
+function garantirSalaPrivada(nome) {
+    if (salas[nome]) return true;
+    var m = PRIV_RE.exec(nome);
+    if (!m) return false;
+    var tot = 0;
+    for (var k in SALAS_DEF) if (SALAS_DEF[k].privada) tot++;
+    if (tot >= PRIV_MAX_SALAS) return false;
+    SALAS_DEF[nome] = { mapa: m[1], time: 0, privada: true };
+    salas[nome] = { users: {} };
+    return true;
+}
+
+function removerSalaPrivadaSeVazia(nome) {
+    if (!SALAS_DEF[nome] || !SALAS_DEF[nome].privada || !salas[nome]) return;
+    if (Object.keys(salas[nome].users).length > 0) return;
+    delete salas[nome];
+    delete SALAS_DEF[nome];
+    console.log('[sala privada ' + nome + '] vazia, apagada');
+}
+
 // time (1 = azul, 2 = vermelho): vai pro time com menos gente (empate: azul). Chipeiros nao entram em time.
 function escolherTime(sala) {
     var us = salas[sala].users, c1 = 0, c2 = 0;
@@ -133,6 +159,7 @@ function sairDaSala(sock, desconectou) {
     if (!desconectou) enviarEvento(sock, 'saiu', [sock.name, p]); // quem saiu volta pro menu
     if (qtdReais(sala) === 0) limparBots(sala); // sala vazia: chipeiros vao embora
     console.log('[sala ' + sala + '] saiu ' + (u.nick || sock.name) + ' (' + Object.keys(salas[sala].users).length + ' na sala)');
+    removerSalaPrivadaSeVazia(sala); // sala privada vazia some
 }
 
 function mapaSalas() {
@@ -279,16 +306,27 @@ function tratar(sock, ev, a) {
             enviarEvento(sock, 'salas', [mapaSalas(), sock.name, sock.sala, totalConectados()]);
             break;
 
-        case 'addSala':
-            if (salas[obj]) sock.sala = String(obj);
+        case 'addSala': {
+            var sn = String(obj);
+            if (salas[sn]) sock.sala = sn;
+            else if (PRIV_RE.test(sn.toLowerCase())) sock.sala = sn.toLowerCase(); // sala privada: so e criada no adduser
             break;
+        }
 
         case 'adduser': {
-            if (!obj || !salas[obj.sala]) return;
-            var s = String(obj.sala);
+            if (!obj) return;
+            var s = String(obj.sala), ehPriv = /^priv-/i.test(s);
+            if (ehPriv) {
+                s = s.toLowerCase();
+                var tp = Date.now();
+                if (sock.privTs && tp - sock.privTs < 1000) return; // evita ficar testando codigo em sequencia
+                sock.privTs = tp;
+                if (!PRIV_RE.test(s)) return;
+            } else if (!salas[s]) return;
+            sairDaSala(sock, true); // sai da sala atual primeiro (evita duplicar se mandar 2x; sala privada vazia some)
+            if (ehPriv && !garantirSalaPrivada(s)) { enviarEvento(sock, 'salalotada', [mapaSalas(), s]); return; } // limite de salas privadas
             sock.sala = s;
             if (qtdReais(s) >= salaMax(s)) { enviarEvento(sock, 'salalotada', [mapaSalas(), s]); return; }
-            sairDaSala(sock, true); // evita duplicar se mandar 2x
             var nTime = SALAS_DEF[s].time, team = 0, slot = 0, px = rand(-550, 550);
             if (nTime) { // sala de time: cada time nasce de um lado, espalhado
                 team = escolherTime(s);
@@ -302,6 +340,7 @@ function tratar(sock, ev, a) {
                 x: px, y: 0, z: rand(200, 430),
                 pipa: [], cortou: 0, voou: 0, xepou: 0, team: team, slot: slot
             };
+            var primeiro = (Object.keys(salas[s].users).length === 0);
             salas[s].users[sock.name] = novo;
             sock.user = novo;
             var lista = {};
@@ -309,6 +348,10 @@ function tratar(sock, ev, a) {
             var p = placarDe(s);
             enviarEvento(sock, 'game', [lista, p]);
             paraSala(s, 'addPerso', [pub(novo), p], sock.name);
+            if (SALAS_DEF[s].privada) {
+                var cod = PRIV_RE.exec(s)[2].toUpperCase();
+                enviarEvento(sock, 'setMsg', [primeiro ? 'Sala privada <b>' + cod + '</b> criada. Passe o código pros amigos entrarem.' : 'Você entrou na sala privada <b>' + cod + '</b>']);
+            }
             if (team) enviarEvento(sock, 'setMsg', ['Voce esta no time <b style="color:' + (team === 1 ? '#4d8bff' : '#ff4a4a') + '">' + (team === 1 ? 'AZUL' : 'VERMELHO') + '</b> (' + nTime + 'v' + nTime + '). Para mudar: /trocar ' + (team === 1 ? 'vermelho' : 'azul')]);
             console.log('[sala ' + s + '] entrou ' + novo.nick + ' (' + Object.keys(salas[s].users).length + ' na sala)');
             break;
@@ -447,12 +490,12 @@ function tratar(sock, ev, a) {
 
         // ---- chipeiros: o painel + e - do jogo ----
         case 'botget':
-            if (!u) return;
+            if (!u || SALAS_DEF[sala].time) return; // chipeiros nao existem em sala de time
             enviarEvento(sock, 'botinfo', [botsDaSala(sala).length, BOT_MAX]);
             break;
 
         case 'botmais': {
-            if (!u) return;
+            if (!u || SALAS_DEF[sala].time) return; // chipeiros nao existem em sala de time
             var tb = Date.now();
             if (sock.botTs && tb - sock.botTs < 600) return; // evita metralhar o botao
             sock.botTs = tb;
@@ -463,7 +506,7 @@ function tratar(sock, ev, a) {
         }
 
         case 'botmenos': {
-            if (!u) return;
+            if (!u || SALAS_DEF[sala].time) return; // chipeiros nao existem em sala de time
             var tm = Date.now();
             if (sock.botTs && tm - sock.botTs < 600) return;
             sock.botTs = tm;
