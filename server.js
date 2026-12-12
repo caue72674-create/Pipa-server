@@ -157,7 +157,7 @@ function sairDaSala(sock, desconectou) {
     var p = placarDe(sala);
     paraSala(sala, 'saiu', [sock.name, p]);
     if (!desconectou) enviarEvento(sock, 'saiu', [sock.name, p]); // quem saiu volta pro menu
-    if (qtdReais(sala) === 0) limparBots(sala); // sala vazia: chipeiros vao embora
+    if (qtdReais(sala) === 0) { limparBots(sala); delete salas[sala].vento; } // sala vazia: chipeiros vao embora e o vento volta ao padrao
     console.log('[sala ' + sala + '] saiu ' + (u.nick || sock.name) + ' (' + Object.keys(salas[sala].users).length + ' na sala)');
     removerSalaPrivadaSeVazia(sala); // sala privada vazia some
 }
@@ -216,6 +216,18 @@ var BOT_RELANCAR_MS = Number(process.env.BOT_RELANCAR_MS) || 6000; // tempo p/ c
 
 function numeroBot(nome) { return parseInt(String(nome).replace('bot', ''), 10) || 0; }
 
+// Lugar do chipeiro k (1 a 5): na FRENTE do campo, espalhado na frente de onde os jogadores estao (nao do lado deles).
+// Os jogadores sao vistos pela posicao que o servidor tem deles. Muda de novo toda vez que o chipeiro solta uma pipa nova.
+function posicaoBot(sala, k) {
+    var us = salas[sala].users, xs = [];
+    for (var n in us) if (!us[n].bot && typeof us[n].x === 'number') xs.push(us[n].x);
+    var centro = 0;
+    if (xs.length) centro = (Math.min.apply(null, xs) + Math.max.apply(null, xs)) / 2;
+    centro = Math.max(-220, Math.min(220, centro)); // mantem a faixa (600 de largura) dentro do campo
+    var ini = centro - 300, passo = 600 / BOT_MAX;
+    return { x: Math.round(ini + passo * (k - 0.5) + rand(-35, 35)), z: rand(BOT_Z.min, BOT_Z.max) };
+}
+
 function botsDaSala(sala) {
     var lista = [], us = salas[sala].users;
     for (var n in us) if (us[n].bot) lista.push(us[n]);
@@ -233,9 +245,10 @@ function criarBot(sala) {
     for (var j = 1; j <= BOT_MAX; j++) { if (!usados[j]) { k = j; break; } }
     if (!k) return null;
     var nome = 'bot' + k;
+    var lugar = posicaoBot(sala, k);
     var bot = {
         name: nome, i: 0, nick: 'Chipeiro ' + k, line: 1, img: 1,
-        x: BOT_X[k - 1] + rand(-40, 40), y: 0, z: rand(BOT_Z.min, BOT_Z.max),
+        x: lugar.x, y: 0, z: lugar.z,
         pipa: [], cortou: 0, voou: 0, xepou: 0, bot: true
     };
     salas[sala].users[nome] = bot;
@@ -262,10 +275,11 @@ function limparBots(sala) {
 }
 
 // manda todo mundo soltar a pipa do chipeiro (id e linha sorteados; ba/bc = qual movimento gravado e onde comecar, igual p/ todos)
-function lancarPipaBot(sala, nome) {
+function lancarPipaBot(sala, nome, mudarLugar) {
     var us = salas[sala] && salas[sala].users;
     var b = us && us[nome];
     if (!b || !b.bot) return;
+    if (mudarLugar) { var lg = posicaoBot(sala, numeroBot(nome)); b.x = lg.x; b.z = lg.z; } // de olho nos jogadores: troca de lugar
     var id = BOT_PIPAS[rand(0, BOT_PIPAS.length - 1)];
     var linha = rand(0, BOT_LINHAS - 1);
     b.ba = rand(0, 2);
@@ -288,10 +302,58 @@ function agendarRelancamentoBot(sala, nome) {
             var bb = salas[sala] && salas[sala].users[nome];
             if (!bb) return;
             bb.relancando = false;
-            lancarPipaBot(sala, nome);
+            lancarPipaBot(sala, nome, true);
         }, 600);
     }, BOT_RELANCAR_MS);
 }
+
+
+// ---------------------------------------------------------------- VENTO
+// Cada sala tem o seu vento: direcao (angulo p/ a direita ou esquerda; 0 = padrao do jogo, sem arrasto) e forca (forte = como sempre | fraco = a pipa desce se ninguem puxar).
+// O servidor muda sozinho a cada VENTO_INTERVALO_MS (20 min) de sala ocupada e manda o estado pra todo mundo (o jogo aplica a fisica).
+var VENTO_INTERVALO_MS = Number(process.env.VENTO_INTERVALO_MS) || 20 * 60 * 1000;
+var VENTO_ANGS = [-40, -20, 0, 20, 40];
+var VENTO_CHANCE_FRACO = 0.3; // chance do vento ficar fraco quando muda sozinho
+
+function novoVento() { return { ang: 0, forca: 'forte', prox: Date.now() + VENTO_INTERVALO_MS }; }
+
+function ventoDaSala(sala) {
+    var r = salas[sala];
+    if (!r.vento) r.vento = novoVento();
+    return r.vento;
+}
+
+// modo 'inverter': vira o lado | 'mudar' e 'auto': escolhe uma direcao bem diferente da atual (pra todo mundo sentir)
+function proximoAngulo(atual, modo) {
+    if (modo === 'inverter') return atual !== 0 ? -atual : (Math.random() < 0.5 ? -20 : 20);
+    var c = VENTO_ANGS.filter(function (a) { return Math.abs(a - atual) >= 40; });
+    if (!c.length) c = VENTO_ANGS.filter(function (a) { return a !== atual; });
+    return c[Math.floor(Math.random() * c.length)];
+}
+
+function enviarVento(sala, anunciar) {
+    var v = ventoDaSala(sala);
+    paraSala(sala, 'vento', [v.ang, v.forca, anunciar ? 1 : 0]);
+}
+
+function mudarVento(sala, o) {
+    var v = ventoDaSala(sala);
+    if (o.ang !== undefined) v.ang = o.ang;
+    if (o.forca) v.forca = o.forca;
+    v.prox = Date.now() + VENTO_INTERVALO_MS; // recomeca a contagem dos 20 min
+    enviarVento(sala, true);
+    console.log('[sala ' + sala + '] vento: ' + v.ang + ' graus, ' + v.forca);
+}
+
+var ventoRelogio = setInterval(function () {
+    var agora = Date.now();
+    for (var n in salas) {
+        if (!salas[n] || qtdReais(n) === 0) continue;
+        var v = ventoDaSala(n);
+        if (agora >= v.prox) mudarVento(n, { ang: proximoAngulo(v.ang, 'auto'), forca: Math.random() < VENTO_CHANCE_FRACO ? 'fraco' : 'forte' });
+    }
+}, Math.min(5000, Math.max(50, Math.floor(VENTO_INTERVALO_MS / 4))));
+if (ventoRelogio.unref) ventoRelogio.unref();
 
 function num(v) { v = Math.round(Number(v)); return isFinite(v) ? v : 0; }
 
@@ -341,6 +403,7 @@ function tratar(sock, ev, a) {
                 pipa: [], cortou: 0, voou: 0, xepou: 0, team: team, slot: slot
             };
             var primeiro = (Object.keys(salas[s].users).length === 0);
+            if (qtdReais(s) === 0) salas[s].vento = novoVento(); // 1o jogador da sala: comeca a contar os 20 min do vento
             salas[s].users[sock.name] = novo;
             sock.user = novo;
             var lista = {};
@@ -348,6 +411,7 @@ function tratar(sock, ev, a) {
             var p = placarDe(s);
             enviarEvento(sock, 'game', [lista, p]);
             paraSala(s, 'addPerso', [pub(novo), p], sock.name);
+            var vt = ventoDaSala(s); enviarEvento(sock, 'vento', [vt.ang, vt.forca, 0]); // quem entra ja ve o vento atual (sem aviso)
             if (SALAS_DEF[s].privada) {
                 var cod = PRIV_RE.exec(s)[2].toUpperCase();
                 enviarEvento(sock, 'setMsg', [primeiro ? 'Sala privada <b>' + cod + '</b> criada. Passe o código pros amigos entrarem.' : 'Você entrou na sala privada <b>' + cod + '</b>']);
@@ -457,6 +521,22 @@ function tratar(sock, ev, a) {
             if (alvoR && u.team && alvoR.team === u.team && sock.name !== String(obj.n)) return; // aliado nao fatia rabiola de aliado
             if (obj.s === 'fatiar' && alvoR && rk >= 0 && rk < 1000)
                 paraSala(sala, 'rabiola', [{ s: 'fatiar', n: String(obj.n), k: rk }], sock.name);
+            break;
+        }
+
+        // ---- vento: /ventoinverter /ventomudar /ventofraco /ventoforte (secretos; o jogo manda aqui) ----
+        case 'ventocmd': {
+            if (!u) return;
+            var tv = Date.now();
+            if (sock.ventoTs && tv - sock.ventoTs < 2000) return; // evita metralhar o comando
+            sock.ventoTs = tv;
+            var vv = ventoDaSala(sala), cv = String(obj);
+            if (cv === 'inverter') mudarVento(sala, { ang: proximoAngulo(vv.ang, 'inverter') });
+            else if (cv === 'mudar') mudarVento(sala, { ang: proximoAngulo(vv.ang, 'mudar') });
+            else if (cv === 'fraco' || cv === 'forte') {
+                if (vv.forca === cv) { enviarEvento(sock, 'timemsg', ['O vento já está ' + cv.toUpperCase()]); return; }
+                mudarVento(sala, { forca: cv });
+            }
             break;
         }
 
