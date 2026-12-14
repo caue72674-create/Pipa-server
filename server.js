@@ -309,13 +309,15 @@ function agendarRelancamentoBot(sala, nome) {
 
 
 // ---------------------------------------------------------------- VENTO
-// Cada sala tem o seu vento: direcao (angulo p/ a direita ou esquerda; 0 = padrao do jogo, sem arrasto) e forca (forte = como sempre | fraco = a pipa desce se ninguem puxar).
+// Cada sala tem o seu vento: direcao (em graus a partir da FRENTE do campo) e forca.
+//   ang: null = padrao do jogo (sem arrasto) | 0 = pra FRENTE | 90 = DIREITA | 180 = pra TRAS | -90 = ESQUERDA | e as diagonais 45, 135, -135, -45
+//   forca: 'forte' = como sempre (a pipa fica no alto sozinha) | 'fraco' = a pipa desce se ninguem puxar
 // O servidor muda sozinho a cada VENTO_INTERVALO_MS (20 min) de sala ocupada e manda o estado pra todo mundo (o jogo aplica a fisica).
 var VENTO_INTERVALO_MS = Number(process.env.VENTO_INTERVALO_MS) || 20 * 60 * 1000;
-var VENTO_ANGS = [-40, -20, 0, 20, 40];
+var VENTO_ANGS = [0, 45, 90, 135, 180, -135, -90, -45];
 var VENTO_CHANCE_FRACO = 0.3; // chance do vento ficar fraco quando muda sozinho
 
-function novoVento() { return { ang: 0, forca: 'forte', prox: Date.now() + VENTO_INTERVALO_MS }; }
+function novoVento() { return { ang: null, forca: 'forte', prox: Date.now() + VENTO_INTERVALO_MS }; }
 
 function ventoDaSala(sala) {
     var r = salas[sala];
@@ -323,11 +325,13 @@ function ventoDaSala(sala) {
     return r.vento;
 }
 
-// modo 'inverter': vira o lado | 'mudar' e 'auto': escolhe uma direcao bem diferente da atual (pra todo mundo sentir)
+function normAng(a) { a = ((a + 180) % 360 + 360) % 360 - 180; return a === -180 ? 180 : a; } // sempre entre -179 e 180
+function difAng(a, b) { var d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; }
+
+// 'inverter': vira o lado (180 graus; do padrao vai pra TRAS) | 'mudar' e 'auto': direcao bem diferente da atual (90 graus ou mais), pra todo mundo ter que se mexer
 function proximoAngulo(atual, modo) {
-    if (modo === 'inverter') return atual !== 0 ? -atual : (Math.random() < 0.5 ? -20 : 20);
-    var c = VENTO_ANGS.filter(function (a) { return Math.abs(a - atual) >= 40; });
-    if (!c.length) c = VENTO_ANGS.filter(function (a) { return a !== atual; });
+    if (modo === 'inverter') return atual === null ? 180 : normAng(atual + 180);
+    var c = VENTO_ANGS.filter(function (a) { return atual === null || difAng(a, atual) >= 90; });
     return c[Math.floor(Math.random() * c.length)];
 }
 
@@ -342,7 +346,7 @@ function mudarVento(sala, o) {
     if (o.forca) v.forca = o.forca;
     v.prox = Date.now() + VENTO_INTERVALO_MS; // recomeca a contagem dos 20 min
     enviarVento(sala, true);
-    console.log('[sala ' + sala + '] vento: ' + v.ang + ' graus, ' + v.forca);
+    console.log('[sala ' + sala + '] vento: ' + (v.ang === null ? 'padrao' : v.ang + ' graus') + ', ' + v.forca);
 }
 
 var ventoRelogio = setInterval(function () {
@@ -531,11 +535,15 @@ function tratar(sock, ev, a) {
             if (sock.ventoTs && tv - sock.ventoTs < 2000) return; // evita metralhar o comando
             sock.ventoTs = tv;
             var vv = ventoDaSala(sala), cv = String(obj);
+            var DIRS = { frente: 0, direita: 90, tras: 180, esquerda: -90, padrao: null };
             if (cv === 'inverter') mudarVento(sala, { ang: proximoAngulo(vv.ang, 'inverter') });
             else if (cv === 'mudar') mudarVento(sala, { ang: proximoAngulo(vv.ang, 'mudar') });
             else if (cv === 'fraco' || cv === 'forte') {
                 if (vv.forca === cv) { enviarEvento(sock, 'timemsg', ['O vento já está ' + cv.toUpperCase()]); return; }
                 mudarVento(sala, { forca: cv });
+            } else if (DIRS.hasOwnProperty(cv)) {
+                if (vv.ang === DIRS[cv]) { enviarEvento(sock, 'timemsg', ['O vento já está nessa direção']); return; }
+                mudarVento(sala, { ang: DIRS[cv] });
             }
             break;
         }
