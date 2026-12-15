@@ -157,7 +157,7 @@ function sairDaSala(sock, desconectou) {
     var p = placarDe(sala);
     paraSala(sala, 'saiu', [sock.name, p]);
     if (!desconectou) enviarEvento(sock, 'saiu', [sock.name, p]); // quem saiu volta pro menu
-    if (qtdReais(sala) === 0) { limparBots(sala); delete salas[sala].vento; } // sala vazia: chipeiros vao embora e o vento volta ao padrao
+    if (qtdReais(sala) === 0) limparBots(sala); // sala vazia: chipeiros vao embora
     console.log('[sala ' + sala + '] saiu ' + (u.nick || sock.name) + ' (' + Object.keys(salas[sala].users).length + ' na sala)');
     removerSalaPrivadaSeVazia(sala); // sala privada vazia some
 }
@@ -308,57 +308,6 @@ function agendarRelancamentoBot(sala, nome) {
 }
 
 
-// ---------------------------------------------------------------- VENTO
-// Cada sala tem o seu vento: direcao (em graus a partir da FRENTE do campo) e forca.
-//   ang: null = padrao do jogo (sem arrasto) | 0 = pra FRENTE | 90 = DIREITA | 180 = pra TRAS | -90 = ESQUERDA | e as diagonais 45, 135, -135, -45
-//   forca: 'forte' = como sempre (a pipa fica no alto sozinha) | 'fraco' = a pipa desce se ninguem puxar
-// O servidor muda sozinho a cada VENTO_INTERVALO_MS (20 min) de sala ocupada e manda o estado pra todo mundo (o jogo aplica a fisica).
-var VENTO_INTERVALO_MS = Number(process.env.VENTO_INTERVALO_MS) || 20 * 60 * 1000;
-var VENTO_ANGS = [0, 45, 90, 135, 180, -135, -90, -45];
-var VENTO_CHANCE_FRACO = 0.3; // chance do vento ficar fraco quando muda sozinho
-
-function novoVento() { return { ang: null, forca: 'forte', prox: Date.now() + VENTO_INTERVALO_MS }; }
-
-function ventoDaSala(sala) {
-    var r = salas[sala];
-    if (!r.vento) r.vento = novoVento();
-    return r.vento;
-}
-
-function normAng(a) { a = ((a + 180) % 360 + 360) % 360 - 180; return a === -180 ? 180 : a; } // sempre entre -179 e 180
-function difAng(a, b) { var d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; }
-
-// 'inverter': vira o lado (180 graus; do padrao vai pra TRAS) | 'mudar' e 'auto': direcao bem diferente da atual (90 graus ou mais), pra todo mundo ter que se mexer
-function proximoAngulo(atual, modo) {
-    if (modo === 'inverter') return atual === null ? 180 : normAng(atual + 180);
-    var c = VENTO_ANGS.filter(function (a) { return atual === null || difAng(a, atual) >= 90; });
-    return c[Math.floor(Math.random() * c.length)];
-}
-
-function enviarVento(sala, anunciar) {
-    var v = ventoDaSala(sala);
-    paraSala(sala, 'vento', [v.ang, v.forca, anunciar ? 1 : 0]);
-}
-
-function mudarVento(sala, o) {
-    var v = ventoDaSala(sala);
-    if (o.ang !== undefined) v.ang = o.ang;
-    if (o.forca) v.forca = o.forca;
-    v.prox = Date.now() + VENTO_INTERVALO_MS; // recomeca a contagem dos 20 min
-    enviarVento(sala, true);
-    console.log('[sala ' + sala + '] vento: ' + (v.ang === null ? 'padrao' : v.ang + ' graus') + ', ' + v.forca);
-}
-
-var ventoRelogio = setInterval(function () {
-    var agora = Date.now();
-    for (var n in salas) {
-        if (!salas[n] || qtdReais(n) === 0) continue;
-        var v = ventoDaSala(n);
-        if (agora >= v.prox) mudarVento(n, { ang: proximoAngulo(v.ang, 'auto'), forca: Math.random() < VENTO_CHANCE_FRACO ? 'fraco' : 'forte' });
-    }
-}, Math.min(5000, Math.max(50, Math.floor(VENTO_INTERVALO_MS / 4))));
-if (ventoRelogio.unref) ventoRelogio.unref();
-
 function num(v) { v = Math.round(Number(v)); return isFinite(v) ? v : 0; }
 
 function limpar(s) { return String(s == null ? '' : s).replace(/</g, '&lt;').replace(/>/g, '&gt;').slice(0, 40); }
@@ -407,7 +356,6 @@ function tratar(sock, ev, a) {
                 pipa: [], cortou: 0, voou: 0, xepou: 0, team: team, slot: slot
             };
             var primeiro = (Object.keys(salas[s].users).length === 0);
-            if (qtdReais(s) === 0) salas[s].vento = novoVento(); // 1o jogador da sala: comeca a contar os 20 min do vento
             salas[s].users[sock.name] = novo;
             sock.user = novo;
             var lista = {};
@@ -415,7 +363,6 @@ function tratar(sock, ev, a) {
             var p = placarDe(s);
             enviarEvento(sock, 'game', [lista, p]);
             paraSala(s, 'addPerso', [pub(novo), p], sock.name);
-            var vt = ventoDaSala(s); enviarEvento(sock, 'vento', [vt.ang, vt.forca, 0]); // quem entra ja ve o vento atual (sem aviso)
             if (SALAS_DEF[s].privada) {
                 var cod = PRIV_RE.exec(s)[2].toUpperCase();
                 enviarEvento(sock, 'setMsg', [primeiro ? 'Sala privada <b>' + cod + '</b> criada. Passe o código pros amigos entrarem.' : 'Você entrou na sala privada <b>' + cod + '</b>']);
@@ -525,26 +472,6 @@ function tratar(sock, ev, a) {
             if (alvoR && u.team && alvoR.team === u.team && sock.name !== String(obj.n)) return; // aliado nao fatia rabiola de aliado
             if (obj.s === 'fatiar' && alvoR && rk >= 0 && rk < 1000)
                 paraSala(sala, 'rabiola', [{ s: 'fatiar', n: String(obj.n), k: rk }], sock.name);
-            break;
-        }
-
-        // ---- vento: /ventoinverter /ventomudar /ventofraco /ventoforte (secretos; o jogo manda aqui) ----
-        case 'ventocmd': {
-            if (!u) return;
-            var tv = Date.now();
-            if (sock.ventoTs && tv - sock.ventoTs < 2000) return; // evita metralhar o comando
-            sock.ventoTs = tv;
-            var vv = ventoDaSala(sala), cv = String(obj);
-            var DIRS = { frente: 0, direita: 90, tras: 180, esquerda: -90, padrao: null };
-            if (cv === 'inverter') mudarVento(sala, { ang: proximoAngulo(vv.ang, 'inverter') });
-            else if (cv === 'mudar') mudarVento(sala, { ang: proximoAngulo(vv.ang, 'mudar') });
-            else if (cv === 'fraco' || cv === 'forte') {
-                if (vv.forca === cv) { enviarEvento(sock, 'timemsg', ['O vento já está ' + cv.toUpperCase()]); return; }
-                mudarVento(sala, { forca: cv });
-            } else if (DIRS.hasOwnProperty(cv)) {
-                if (vv.ang === DIRS[cv]) { enviarEvento(sock, 'timemsg', ['O vento já está nessa direção']); return; }
-                mudarVento(sala, { ang: DIRS[cv] });
-            }
             break;
         }
 
