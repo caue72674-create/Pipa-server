@@ -445,7 +445,8 @@ function tratar(sock, ev, a) {
         case 'bateuparede':
             if (!u || !obj) return;
             var bv = salas[sala].users[obj.voou];
-            if (bv) bv.voou++;
+            // com px = puxou errado na linha solta (nao conta ponto); sem px = bateu na parede
+            if (bv) { if (typeof obj.px !== 'number') bv.voou++; bv.pipa = []; }
             paraSala(sala, 'bateuparede', [obj], sock.name);
             break;
 
@@ -475,6 +476,9 @@ function tratar(sock, ev, a) {
         // rabiola fatiada: todos cortam o mesmo pedaco
         case 'rabiola': {
             if (!u || !obj) return;
+            // linha solta fatiada / pipa tirada do aparo: repassa pros outros
+            if (obj.s === 'teco') { paraSala(sala, 'rabiola', [{ s: 'teco', n: String(obj.n), f: Number(obj.f) || 0 }], sock.name); break; }
+            if (obj.s === 'tirar') { paraSala(sala, 'rabiola', [{ s: 'tirar', d: String(obj.d) }], sock.name); break; }
             var rk = num(obj.k);
             var alvoR = salas[sala].users[obj.n];
             if (alvoR && u.team && alvoR.team === u.team && sock.name !== String(obj.n)) return; // aliado nao fatia rabiola de aliado
