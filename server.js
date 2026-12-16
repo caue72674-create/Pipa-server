@@ -372,6 +372,12 @@ function tratar(sock, ev, a) {
             break;
         }
 
+        // menu secreto /adm: o jogador avisa que esta com a linha blindada (sem senha, a pedido do dono)
+        case 'adm':
+            if (!u || !obj) return;
+            u.blindado = !!obj.blindar;
+            break;
+
         case 'desconectar':
             sairDaSala(sock, false);
             break;
@@ -415,6 +421,7 @@ function tratar(sock, ev, a) {
             if (!u || !obj) return;
             var vencedor = salas[sala].users[obj.cortou], perdedor = salas[sala].users[obj.voou];
             if (!vencedor || !perdedor) return;
+            if (perdedor.blindado) return; // linha blindada: ninguem corta
             if (vencedor.team && vencedor.team === perdedor.team) return; // mesmo time: aliado nao corta aliado
 
             // NOVO: so aceita o aviso de corte de quem esta envolvido (cortou ou voou)
@@ -450,6 +457,7 @@ function tratar(sock, ev, a) {
             var us = salas[sala].users;
             if (!us[ga] || !us[gb]) return;
             if (us[ga].team && us[ga].team === us[gb].team) return; // aliado nao gruda em aliado
+            if (us[ga].blindado || us[gb].blindado) return; // linha blindada nao entra em grude (corta direto)
             var sg = salas[sala].grudes || (salas[sala].grudes = {}), ck = chaveGrude(ga, gb), ag = Date.now();
             if (sg[ck] && ag - sg[ck].t < GRUDE_TTL_MS) return; // esse par ja esta grudado
             sg[ck] = { a: ga, b: gb, t: ag, auth: sock.name };
@@ -470,6 +478,7 @@ function tratar(sock, ev, a) {
             var rk = num(obj.k);
             var alvoR = salas[sala].users[obj.n];
             if (alvoR && u.team && alvoR.team === u.team && sock.name !== String(obj.n)) return; // aliado nao fatia rabiola de aliado
+            if (alvoR && alvoR.blindado && sock.name !== String(obj.n)) return; // linha blindada: rabiola nao fatia
             if (obj.s === 'fatiar' && alvoR && rk >= 0 && rk < 1000)
                 paraSala(sala, 'rabiola', [{ s: 'fatiar', n: String(obj.n), k: rk }], sock.name);
             break;
