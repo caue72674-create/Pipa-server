@@ -157,9 +157,32 @@ function novoSocket(ws) {
 
 // ---------------------------------------------------------------- jogo
 
+// ---------------------------------------------------------------- VOZ (microfone no online)
+// O servidor NAO recebe audio: so repassa a "sinalizacao" do WebRTC (offer / answer / ice) entre os jogadores.
+// O audio vai direto de um jogador pro outro (malha: cada um conectado com todos que estao na voz da mesma sala).
+// Sala livre: todos que entraram na voz se ouvem | Sala de time (2v2, 3v3, 4v4): so o seu time.
+var VOZ_MAX_SINAL = 12000; // tamanho maximo (caracteres) de uma mensagem de sinalizacao
+
+function podeVoz(sala, a, b) {
+    if (!a || !b || a === b || a.bot || b.bot || !a.voz || !b.voz) return false;
+    if (SALAS_DEF[sala] && SALAS_DEF[sala].time) return a.team === b.team; // sala de time: so conversa com o proprio time
+    return true;
+}
+
+// tira o jogador da voz (ele mesmo e avisado se avisarEle = true). Chamada tambem quando sai da sala / troca de time.
+function vozSair(sock, avisarEle) {
+    var sala = sock.sala, u = sock.user;
+    if (!u || !u.voz || !salas[sala]) return;
+    u.voz = false;
+    var us = salas[sala].users;
+    for (var n in us) if (us[n].voz && sockets[n]) enviarEvento(sockets[n], 'vozsaiu', [sock.name]);
+    if (avisarEle) enviarEvento(sock, 'vozfim', []);
+}
+
 function sairDaSala(sock, desconectou) {
     var sala = sock.sala, u = sock.user;
     if (!sala || !salas[sala] || !u) { sock.user = undefined; return; }
+    if (u.voz) vozSair(sock, !desconectou); // saiu da sala: sai da voz junto
     delete salas[sala].users[sock.name];
     limparGrudesDe(sala, sock.name);
     sock.user = undefined;
@@ -515,6 +538,7 @@ function tratar(sock, ev, a) {
             var qtdT = 0, usT = salas[sala].users;
             for (var kT in usT) if (!usT[kT].bot && usT[kT].team === novoT) qtdT++;
             if (qtdT >= nT) { enviarEvento(sock, 'timemsg', ['O time ' + nomeT + ' está cheio (' + qtdT + '/' + nT + ')']); return; }
+            if (u.voz) vozSair(sock, true); // mudou de time: a voz era do time antigo, entra de novo pra falar com o novo
             u.team = novoT;
             u.slot = undefined;
             u.slot = slotLivre(sala, novoT);
@@ -552,6 +576,43 @@ function tratar(sock, ev, a) {
             lb.sort(function (a, b) { return numeroBot(b.name) - numeroBot(a.name); }); // tira o ultimo que entrou
             removerBot(sala, lb[0].name);
             avisarContagem(sala);
+            break;
+        }
+
+        // ---- VOZ: microfone no online (so repassa a sinalizacao WebRTC) ----
+        case 'vozentrar': {
+            if (!u) return;
+            var tv = Date.now();
+            if (sock.vozTs && tv - sock.vozTs < 800) return; // evita ficar entrando e saindo em sequencia
+            sock.vozTs = tv;
+            if (u.voz) vozSair(sock, false); // ja estava: reinicia limpo
+            u.voz = true;
+            var listaV = [], usV = salas[sala].users;
+            for (var nv in usV) {
+                var ov = usV[nv];
+                if (!podeVoz(sala, u, ov)) continue;
+                listaV.push({ n: ov.name, nick: ov.nick });
+                if (sockets[nv]) enviarEvento(sockets[nv], 'vozentrou', [{ n: u.name, nick: u.nick }]);
+            }
+            enviarEvento(sock, 'vozlista', [listaV]); // quem entra na voz liga (offer) pra quem ja estava
+            console.log('[sala ' + sala + '] voz: ' + (u.nick || sock.name) + ' entrou (' + listaV.length + ' ja na voz)');
+            break;
+        }
+
+        case 'vozsair':
+            vozSair(sock, true);
+            break;
+
+        case 'vozsinal': {
+            if (!u || !u.voz || !obj || !obj.d) return;
+            var dv = salas[sala].users[String(obj.para)];
+            if (!podeVoz(sala, u, dv) || !sockets[dv.name]) return;
+            var tsv = Date.now();
+            if (!sock.vozJan || tsv - sock.vozJan > 1000) { sock.vozJan = tsv; sock.vozN = 0; }
+            if (++sock.vozN > 80) return; // limite de mensagens de sinalizacao por segundo
+            var txtV = JSON.stringify(obj.d);
+            if (txtV.length > VOZ_MAX_SINAL) return;
+            enviarEvento(sockets[dv.name], 'vozsinal', [{ de: sock.name, d: obj.d }]);
             break;
         }
 
