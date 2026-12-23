@@ -14,7 +14,10 @@ var MAX_POR_SALA = 10; // o mesmo valor "u" que o jogo usa p/ mostrar "Lotado"
 //   1 a 5   = FAVELA livre          |  6 a 10  = PRAIA livre
 //   11 e 12 = FAVELA 2v2            |  17 e 18 = PRAIA 2v2
 //   13 e 14 = FAVELA 3v3            |  19 e 20 = PRAIA 3v3
+//   23 em diante = MAPAS 360 (2 salas livres por mapa)
 //   15 e 16 = FAVELA 4v4            |  21 e 22 = PRAIA 4v4
+var MAPAS360 = ['delhi', 'rocinha_laje_central', 'rocinha_laje_verde', 'rocinha_porta_do_ceu', 'quissama_rampa',
+    'quissama_toca_da_pipa', 'quissama_rua', 'quissama_laje_pedrinho', 'quissama_laje_junin'];
 var SALAS_DEF = {};
 (function () {
     var n = 1, i;
@@ -26,6 +29,11 @@ var SALAS_DEF = {};
             SALAS_DEF[n++] = { mapa: mapa, time: t };
         });
     });
+    // MAPAS 360: salas 23 em diante, 2 salas livres por mapa. MESMA ORDEM da lista MAPAS360 do jogo (Functions.js)
+    MAPAS360.forEach(function (mapa) {
+        SALAS_DEF[n++] = { mapa: mapa, time: 0 };
+        SALAS_DEF[n++] = { mapa: mapa, time: 0 };
+    });
 })();
 var NOMES_SALAS = Object.keys(SALAS_DEF);
 
@@ -35,13 +43,14 @@ function salaMax(nome) { return SALAS_DEF[nome].time ? SALAS_DEF[nome].time * 2 
 // ---- SALAS PRIVADAS (com codigo) ----
 // Nao aparecem em lista nenhuma: quem sabe o codigo entra, quem nao sabe nem ve que existe.
 // Nome da sala = "priv-<mapa>-<codigo>" (codigo: 4 a 12 letras minusculas/numeros). Criada quando o 1o entra e apagada quando o ultimo sai.
-var PRIV_RE = /^priv-(favela|praia)-([a-z0-9]{4,12})$/;
+var PRIV_RE = /^priv-([a-z0-9_]+)-([a-z0-9]{4,12})$/;
+function mapaPrivValido(m) { return m === 'favela' || m === 'praia' || MAPAS360.indexOf(m) >= 0; }
 var PRIV_MAX_SALAS = 40; // limite de salas privadas ao mesmo tempo (protege a memoria do servidor)
 
 function garantirSalaPrivada(nome) {
     if (salas[nome]) return true;
     var m = PRIV_RE.exec(nome);
-    if (!m) return false;
+    if (!m || !mapaPrivValido(m[1])) return false;
     var tot = 0;
     for (var k in SALAS_DEF) if (SALAS_DEF[k].privada) tot++;
     if (tot >= PRIV_MAX_SALAS) return false;
@@ -324,7 +333,7 @@ function tratar(sock, ev, a) {
         case 'addSala': {
             var sn = String(obj);
             if (salas[sn]) sock.sala = sn;
-            else if (PRIV_RE.test(sn.toLowerCase())) sock.sala = sn.toLowerCase(); // sala privada: so e criada no adduser
+            else if (PRIV_RE.test(sn.toLowerCase()) && mapaPrivValido(PRIV_RE.exec(sn.toLowerCase())[1])) sock.sala = sn.toLowerCase(); // sala privada: so e criada no adduser
             break;
         }
 
@@ -336,7 +345,7 @@ function tratar(sock, ev, a) {
                 var tp = Date.now();
                 if (sock.privTs && tp - sock.privTs < 1000) return; // evita ficar testando codigo em sequencia
                 sock.privTs = tp;
-                if (!PRIV_RE.test(s)) return;
+                if (!PRIV_RE.test(s) || !mapaPrivValido(PRIV_RE.exec(s)[1])) return;
             } else if (!salas[s]) return;
             sairDaSala(sock, true); // sai da sala atual primeiro (evita duplicar se mandar 2x; sala privada vazia some)
             if (ehPriv && !garantirSalaPrivada(s)) { enviarEvento(sock, 'salalotada', [mapaSalas(), s]); return; } // limite de salas privadas
