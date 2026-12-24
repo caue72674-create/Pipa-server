@@ -14,7 +14,8 @@ var MAX_POR_SALA = 10; // o mesmo valor "u" que o jogo usa p/ mostrar "Lotado"
 //   1 a 5   = FAVELA livre          |  6 a 10  = PRAIA livre
 //   11 e 12 = FAVELA 2v2            |  17 e 18 = PRAIA 2v2
 //   13 e 14 = FAVELA 3v3            |  19 e 20 = PRAIA 3v3
-//   23 em diante = MAPAS 360 (2 salas livres por mapa)
+//   23 a 27 = FAVELA 2 livre        |  28 a 33 = FAVELA 2 de time (2v2 x2, 3v3 x2, 4v4 x2)
+//   34 em diante = MAPAS 360 (2 salas livres por mapa)
 //   15 e 16 = FAVELA 4v4            |  21 e 22 = PRAIA 4v4
 var MAPAS360 = ['delhi', 'rocinha_laje_central', 'rocinha_laje_verde', 'rocinha_porta_do_ceu', 'quissama_rampa',
     'quissama_toca_da_pipa', 'quissama_rua', 'quissama_laje_pedrinho', 'quissama_laje_junin'];
@@ -29,7 +30,13 @@ var SALAS_DEF = {};
             SALAS_DEF[n++] = { mapa: mapa, time: t };
         });
     });
-    // MAPAS 360: salas 23 em diante, 2 salas livres por mapa. MESMA ORDEM da lista MAPAS360 do jogo (Functions.js)
+    // FAVELA 2: salas 23 a 27 livres e 28 a 33 de time (MESMA tabela do infoSala() do Main.js)
+    for (i = 0; i < 5; i++) SALAS_DEF[n++] = { mapa: 'favela2', time: 0 };
+    [2, 3, 4].forEach(function (t) {
+        SALAS_DEF[n++] = { mapa: 'favela2', time: t };
+        SALAS_DEF[n++] = { mapa: 'favela2', time: t };
+    });
+    // MAPAS 360: salas 34 em diante, 2 salas livres por mapa. MESMA ORDEM da lista MAPAS360 do jogo (Functions.js)
     MAPAS360.forEach(function (mapa) {
         SALAS_DEF[n++] = { mapa: mapa, time: 0 };
         SALAS_DEF[n++] = { mapa: mapa, time: 0 };
@@ -44,7 +51,7 @@ function salaMax(nome) { return SALAS_DEF[nome].time ? SALAS_DEF[nome].time * 2 
 // Nao aparecem em lista nenhuma: quem sabe o codigo entra, quem nao sabe nem ve que existe.
 // Nome da sala = "priv-<mapa>-<codigo>" (codigo: 4 a 12 letras minusculas/numeros). Criada quando o 1o entra e apagada quando o ultimo sai.
 var PRIV_RE = /^priv-([a-z0-9_]+)-([a-z0-9]{4,12})$/;
-function mapaPrivValido(m) { return m === 'favela' || m === 'praia' || MAPAS360.indexOf(m) >= 0; }
+function mapaPrivValido(m) { return m === 'favela' || m === 'praia' || m === 'favela2' || MAPAS360.indexOf(m) >= 0; }
 var PRIV_MAX_SALAS = 40; // limite de salas privadas ao mesmo tempo (protege a memoria do servidor)
 
 function garantirSalaPrivada(nome) {
